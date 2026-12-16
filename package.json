@@ -11,6 +11,7 @@
     "events:poll": "npx --yes tsx --env-file=.env.local scripts/poll-events.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.21.0",
     "@stripe/stripe-js": "^9.14.0",
     "@supabase/ssr": "^0.12.5",
     "@supabase/supabase-js": "^2.112.4",
@@ -18,7 +19,8 @@
     "next": "16.3.3",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "stripe": "^22.6.0"
+    "stripe": "^22.6.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

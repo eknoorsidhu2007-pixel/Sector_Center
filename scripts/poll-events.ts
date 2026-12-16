@@ -6,9 +6,14 @@
  *   npm run events:poll -- --watch every minute until stopped (for a worker)
  *
  * Needs SEC_USER_AGENT, NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY
- * in .env.local, and the company_events migration applied.
+ * in .env.local, and both supabase/migrations/2026121612* and *13* applied.
+ *
+ * With ANTHROPIC_API_KEY also set, each pass then has the AI read the new
+ * filings and rebuild the overview of every company that had one. Without it,
+ * the free event feed runs on its own.
  */
 
+import { aiEnabled, analyzePendingEvents, refreshOverview } from "../lib/events/analyze";
 import { pollEightKFilings } from "../lib/events/ingest";
 
 const WATCH_INTERVAL_MS = 60_000;
@@ -33,6 +38,32 @@ async function runOnce(): Promise<void> {
       `  ${event.importance.padEnd(6)} ${(event.ticker ?? "-").padEnd(6)} ${event.company_name}: ${event.title}`
     );
   }
+
+  if (!aiEnabled()) {
+    return;
+  }
+
+  const analysis = await analyzePendingEvents();
+
+  console.log(
+    `  AI: ${analysis.analyzed} filings read, ${analysis.declined} declined, ${analysis.failed} failed`
+  );
+
+  for (const cik of analysis.ciks) {
+    try {
+      const outcome = await refreshOverview(cik);
+      const detail =
+        outcome.kind === "rejected"
+          ? `rejected (${outcome.problems.slice(0, 3).join("; ")})`
+          : outcome.kind === "skipped"
+            ? `skipped (${outcome.reason})`
+            : "updated";
+
+      console.log(`  Overview ${cik}: ${detail}`);
+    } catch (error) {
+      console.error(`  Overview ${cik} failed:`, error instanceof Error ? error.message : error);
+    }
+  }
 }
 
 async function main(): Promise<void> {
@@ -45,6 +76,10 @@ async function main(): Promise<void> {
     "SUPABASE_SERVICE_ROLE_KEY",
     "Set the server-only service-role key. Never expose it to the browser."
   );
+
+  if (!aiEnabled()) {
+    console.log("ANTHROPIC_API_KEY is not set: collecting events only, no AI summaries.");
+  }
 
   if (!process.argv.includes("--watch")) {
     await runOnce();

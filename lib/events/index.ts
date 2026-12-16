@@ -16,5 +16,7 @@ export type {
   CompanyEvent,
   CompanyEventRow,
   CompanyEventsResponse,
+  EventAnalysis,
+  EventDirection,
   EventSource,
 } from "./types";
