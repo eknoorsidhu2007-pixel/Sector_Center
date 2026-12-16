@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import FollowButton from "@/components/FollowButton";
 import PriceChart from "@/components/PriceChart";
 import AnalystRatings from "@/components/stock/AnalystRatings";
 import EarningsSummary from "@/components/stock/EarningsSummary";
@@ -166,6 +167,9 @@ export default async function StockPage(props: PageProps<"/stocks/[symbol]">) {
               <span>{profile.country}</span>
             </>
           )}
+        </div>
+        <div className="mt-4">
+          <FollowButton symbol={symbol} />
         </div>
       </header>
 
