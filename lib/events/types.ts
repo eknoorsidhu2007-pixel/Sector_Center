@@ -29,6 +29,29 @@ export interface CompanyEventRow {
   occurred_at: string;
 }
 
+export type EventDirection = "positive" | "negative" | "mixed" | "neutral" | "unclear";
+
+/** AI reading of one event, written after the row is first stored. */
+export interface EventAnalysis {
+  /** One or two plain sentences on what happened, from the filing text. */
+  summary: string;
+  /** Likely effect on shareholders as the filing describes it. */
+  direction: EventDirection;
+  /** Headline dollar amount if the filing states one, else null. */
+  amount_usd: number | null;
+  counterparties: string[];
+}
+
+/** A row as read back, with the analysis columns (null until analyzed). */
+export interface StoredCompanyEventRow extends CompanyEventRow {
+  summary: string | null;
+  direction: EventDirection | null;
+  amount_usd: number | null;
+  counterparties: string[];
+  analysis_model: string | null;
+  analyzed_at: string | null;
+}
+
 /** What the API returns to the browser. */
 export interface CompanyEvent {
   id: string;
@@ -41,6 +64,10 @@ export interface CompanyEvent {
   title: string;
   url: string;
   occurredAt: string;
+  /** Null until the AI step has read the filing. */
+  summary: string | null;
+  direction: EventDirection | null;
+  amountUsd: number | null;
 }
 
 export interface CompanyEventsResponse {
