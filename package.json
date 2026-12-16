@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "npx --yes tsx --test \"lib/**/*.test.ts\"",
     "research:seed-companies": "npx --yes tsx --env-file=.env.local scripts/seed-companies.ts",
     "events:poll": "npx --yes tsx --env-file=.env.local scripts/poll-events.ts"
   },
