@@ -10,7 +10,11 @@ import type { EventCategory, EventImportance } from "./eight-k-items";
 export type EventSource = "sec-8k";
 
 export interface CompanyEventRow {
-  /** Source plus the source's own id, e.g. "sec-8k:0000050863-25-000123". */
+  /**
+   * Source plus the source's own id, e.g. "sec-8k:0000050863-25-000123".
+   * Lowercase source, at most 256 characters, and no `"`, `\` or control
+   * characters, or the feed cursor rejects it (see `lib/feed/cursor.ts`).
+   */
   id: string;
   source: EventSource;
   /** Zero-padded 10-digit CIK. Stable even when tickers change. */

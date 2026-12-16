@@ -62,18 +62,24 @@ export async function ciksForSymbols(
 
   const missing = symbols.filter((symbol) => !ciks.has(symbol));
 
-  if (missing.length > 0) {
-    try {
-      for (const symbol of missing) {
-        const entity = await resolveCik(symbol);
+  // Started together so they share one directory build; settled separately so
+  // one failed lookup never drops the other symbols.
+  const results = await Promise.allSettled(missing.map((symbol) => resolveCik(symbol)));
+  const failures: { symbol: string; reason: unknown }[] = [];
 
-        if (entity) {
-          ciks.set(symbol, entity.cik);
-        }
-      }
-    } catch (error) {
-      console.error("SEC directory lookup failed:", error);
+  results.forEach((result, index) => {
+    if (result.status === "rejected") {
+      failures.push({ symbol: missing[index], reason: result.reason });
+    } else if (result.value) {
+      ciks.set(missing[index], result.value.cik);
     }
+  });
+
+  if (failures.length > 0) {
+    console.error(
+      `SEC directory lookup failed for ${failures.map((failure) => failure.symbol).join(", ")}:`,
+      failures[0].reason
+    );
   }
 
   return ciks;
