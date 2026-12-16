@@ -8,6 +8,7 @@ export {
   fetchCompanyTickers,
   fetchCompanyTickersWithExchange,
   fetchFrame,
+  fetchLatestFilingsFeed,
   fetchSubmissions,
   padCik,
   searchFullText,

@@ -331,6 +331,33 @@ export function searchFullText<T>(
   return secFetch<T>(url.toString(), { revalidate: revalidateSeconds });
 }
 
+/**
+ * EDGAR's "latest filings" Atom feed, newest first. Filings appear here within
+ * minutes of acceptance, which is what makes near-real-time event coverage
+ * possible without a paid vendor. Never cached: the point is freshness.
+ *
+ * `form` matches by prefix on EDGAR's side, so "8-K" also returns "8-K/A".
+ */
+export function fetchLatestFilingsFeed(
+  form: string,
+  count = 100
+): Promise<string | null> {
+  const url = new URL(`${WWW_BASE_URL}/cgi-bin/browse-edgar`);
+
+  url.searchParams.set("action", "getcurrent");
+  url.searchParams.set("type", form);
+  url.searchParams.set("company", "");
+  url.searchParams.set("dateb", "");
+  url.searchParams.set("owner", "include");
+  url.searchParams.set("count", String(count));
+  url.searchParams.set("output", "atom");
+
+  return secFetchText(url.toString(), {
+    revalidate: false,
+    accept: "application/atom+xml, application/xml, text/xml",
+  });
+}
+
 export function archiveDocumentUrl(
   cik: string | number,
   accessionNumber: string,
