@@ -142,6 +142,57 @@ export async function listCompanyEvents(
   return rows.map(toCompanyEvent);
 }
 
+export interface EventFeedOptions {
+  /** Limit to these companies. Omit for every listed company. */
+  ciks?: readonly string[];
+  minImportance?: EventImportance;
+  /** Keyset position: return only events strictly older than this one. */
+  before?: { occurredAt: string; id: string } | null;
+  limit: number;
+}
+
+/**
+ * One newest-first page of events across companies, for the feed. Paginates
+ * on (occurred_at, id) so rows inserted while a reader scrolls never shift
+ * later pages. `before` values must be validated by the caller: they are
+ * interpolated into a PostgREST filter, quoted.
+ */
+export async function listEventFeedPage(
+  options: EventFeedOptions,
+  client: SupabaseClient = createResearchStore()
+): Promise<CompanyEvent[]> {
+  const limit = Math.min(Math.max(options.limit, 1), MAX_LIST_LIMIT);
+  const importance = IMPORTANCE_AT_LEAST[options.minImportance ?? "low"];
+
+  let query = client
+    .from("company_events")
+    .select("*")
+    .in("importance", importance);
+
+  if (options.ciks) {
+    query = query.in("cik", [...options.ciks]);
+  } else {
+    query = query.not("ticker", "is", null);
+  }
+
+  if (options.before) {
+    const at = `"${options.before.occurredAt}"`;
+    const id = `"${options.before.id}"`;
+    query = query.or(`occurred_at.lt.${at},and(occurred_at.eq.${at},id.lt.${id})`);
+  }
+
+  const { data, error } = await query
+    .order("occurred_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    throw failure("Failed to read company_events", error.message);
+  }
+
+  return ((data ?? []) as StoredCompanyEventRow[]).map(toCompanyEvent);
+}
+
 /** Medium- and high-importance events the AI has not read yet, newest first. */
 export async function listUnanalyzedEvents(
   limit: number,
