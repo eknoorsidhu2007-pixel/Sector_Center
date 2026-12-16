@@ -2,29 +2,13 @@ import { NextResponse } from "next/server";
 
 import type { CompanyEventsResponse, EventImportance } from "@/lib/events";
 import { listCompanyEvents } from "@/lib/events/store";
-import { resolveCik } from "@/lib/research/entities";
-import { findStoredCompanyByTicker } from "@/lib/research/persist";
+import { cikForSymbol } from "@/lib/research/symbol-cik";
 import type { ApiErrorResponse } from "@/lib/types";
 import { normalizeSymbol } from "@/lib/validation";
 
 const IMPORTANCE_VALUES = new Set<EventImportance>(["high", "medium", "low"]);
 const DEFAULT_LIMIT = 25;
 const MAX_LIMIT = 100;
-
-/** Stored identity first (no SEC request), then the cached SEC directory. */
-async function cikForSymbol(symbol: string): Promise<string | null> {
-  try {
-    const stored = await findStoredCompanyByTicker(symbol);
-
-    if (stored) {
-      return stored.cik;
-    }
-  } catch (error) {
-    console.error(`Stored company lookup failed for ${symbol}:`, error);
-  }
-
-  return (await resolveCik(symbol))?.cik ?? null;
-}
 
 /**
  * Recent price-relevant events (SEC 8-K filings today) for one company,
