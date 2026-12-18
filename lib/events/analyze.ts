@@ -2,10 +2,11 @@
  * The AI half of the pipeline: read new filings, then refresh the overview of
  * every company that had one. Server-only; called by `scripts/poll-events.ts`.
  *
- * Does nothing (and costs nothing) when ANTHROPIC_API_KEY is not set.
+ * Does nothing (and costs nothing) when the chosen AI provider has no key
+ * (see lib/ai/client.ts).
  */
 
-import { getAnthropic } from "../ai/client";
+import { aiEnabled } from "../ai/client";
 import { generateOverview, type GenerateOutcome } from "../overview/generate";
 import { saveOverview } from "../overview/store";
 import { fetchFilingText } from "./filing-text";
@@ -29,9 +30,7 @@ export interface AnalyzeResult {
   ciks: string[];
 }
 
-export function aiEnabled(): boolean {
-  return getAnthropic() !== null;
-}
+export { aiEnabled };
 
 function accessionFromEventId(id: string): string {
   return id.slice(id.indexOf(":") + 1);

@@ -8,7 +8,15 @@
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 
-import { getAnthropic, overviewModel } from "../ai/client";
+import {
+  aiEnabled,
+  aiKeyEnvName,
+  aiProvider,
+  getAnthropic,
+  getGemini,
+  overviewModel,
+} from "../ai/client";
+import { generateGeminiJson } from "../ai/gemini";
 import type { StoredCompanyEventRow } from "../events/types";
 import { checkOverview } from "./checks";
 import type { CompanyOverviewContent } from "./types";
@@ -68,11 +76,62 @@ export type GenerateOutcome =
   | { kind: "generated"; content: CompanyOverviewContent; model: string }
   | { kind: "rejected"; problems: string[] };
 
-export async function generateOverview(input: OverviewInput): Promise<GenerateOutcome> {
+type DraftOutcome =
+  | { kind: "ok"; content: CompanyOverviewContent; model: string }
+  | { kind: "declined"; reason: string };
+
+async function draftWithAnthropic(model: string, inputText: string): Promise<DraftOutcome> {
   const client = getAnthropic();
 
   if (!client) {
-    return { kind: "skipped", reason: "ANTHROPIC_API_KEY is not set" };
+    return { kind: "declined", reason: "Anthropic client unavailable" };
+  }
+
+  const response = await client.beta.messages.parse({
+    model,
+    max_tokens: 8_000,
+    betas: ["server-side-fallback-2026-07-01"],
+    // On a safety decline, the API re-runs the request on its recommended
+    // fallback model instead of returning nothing.
+    fallbacks: "default",
+    system: SYSTEM_PROMPT,
+    messages: [{ role: "user", content: inputText }],
+    output_config: {
+      effort: "medium",
+      format: betaZodOutputFormat(OverviewSchema),
+    },
+  });
+
+  if (response.stop_reason === "refusal" || !response.parsed_output) {
+    return { kind: "declined", reason: response.stop_reason ?? "unknown" };
+  }
+
+  return { kind: "ok", content: response.parsed_output, model: response.model };
+}
+
+async function draftWithGemini(model: string, inputText: string): Promise<DraftOutcome> {
+  const client = getGemini();
+
+  if (!client) {
+    return { kind: "declined", reason: "Gemini client unavailable" };
+  }
+
+  const outcome = await generateGeminiJson(client, {
+    model,
+    system: SYSTEM_PROMPT,
+    prompt: inputText,
+    schema: OverviewSchema,
+    maxOutputTokens: 16_000,
+  });
+
+  return outcome.kind === "ok"
+    ? { kind: "ok", content: outcome.data, model: outcome.model }
+    : outcome;
+}
+
+export async function generateOverview(input: OverviewInput): Promise<GenerateOutcome> {
+  if (!aiEnabled()) {
+    return { kind: "skipped", reason: `${aiKeyEnvName()} is not set` };
   }
 
   if (input.events.length === 0) {
@@ -82,34 +141,22 @@ export async function generateOverview(input: OverviewInput): Promise<GenerateOu
   const inputText = overviewInputText(input);
   const ids = new Set(input.events.map((event) => event.id));
   const model = overviewModel();
+  const draft = aiProvider() === "gemini" ? draftWithGemini : draftWithAnthropic;
   let problems: string[] = [];
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    const response = await client.beta.messages.parse({
-      model,
-      max_tokens: 8_000,
-      betas: ["server-side-fallback-2026-07-01"],
-      // On a safety decline, the API re-runs the request on its recommended
-      // fallback model instead of returning nothing.
-      fallbacks: "default",
-      system: SYSTEM_PROMPT,
-      messages: [{ role: "user", content: inputText }],
-      output_config: {
-        effort: "medium",
-        format: betaZodOutputFormat(OverviewSchema),
-      },
-    });
+    const outcome = await draft(model, inputText);
 
-    if (response.stop_reason === "refusal" || !response.parsed_output) {
-      problems = [`model returned no overview (${response.stop_reason ?? "unknown"})`];
+    if (outcome.kind === "declined") {
+      problems = [`model returned no overview (${outcome.reason})`];
       continue;
     }
 
-    const content: CompanyOverviewContent = response.parsed_output;
-    const check = checkOverview(content, inputText, ids);
+    // Same numbers / sources / no-advice checks whichever provider wrote it.
+    const check = checkOverview(outcome.content, inputText, ids);
 
     if (check.ok) {
-      return { kind: "generated", content, model: response.model };
+      return { kind: "generated", content: outcome.content, model: outcome.model };
     }
 
     problems = check.problems;
