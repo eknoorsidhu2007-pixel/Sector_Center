@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "npx --yes tsx --test \"lib/**/*.test.ts\"",
+    "test": "npx --yes tsx --test \"lib/**/*.test.ts\" \"supabase/**/*.test.ts\"",
     "research:seed-companies": "npx --yes tsx --env-file=.env.local scripts/seed-companies.ts",
     "events:poll": "npx --yes tsx --env-file=.env.local scripts/poll-events.ts"
   },
@@ -25,6 +25,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19",
