@@ -1,15 +1,18 @@
 /**
  * The feed cursor: where the reader is in each source.
  *
- * Events and overviews come from two tables, so each keeps its own keyset
- * position. A page merges both by time; a source's position only advances
- * past the rows that page actually showed, so nothing is skipped or repeated.
+ * Events, overviews and posts come from three tables, so each keeps its own
+ * keyset position. A page merges them by time; a source's position only
+ * advances past the rows that page actually showed, so nothing is skipped or
+ * repeated.
  *
  * The cursor round-trips through the browser, and its values end up inside
  * PostgREST filters, so decoding validates every field strictly.
  */
 
 import { z } from "zod";
+
+import { UUID_PATTERN } from "../validation";
 
 /** Timestamps exactly as Postgres returns them, e.g. 2026-12-16T12:00:00+00:00. */
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
@@ -36,7 +39,11 @@ const position = (key: RegExp) =>
   ]);
 
 const CursorSchema = z
-  .object({ events: position(ENCODED_EVENT_ID), overviews: position(CIK) })
+  .object({
+    events: position(ENCODED_EVENT_ID),
+    overviews: position(CIK),
+    posts: position(UUID_PATTERN),
+  })
   .strict();
 
 export type SourcePosition = "start" | "end" | { at: string; key: string };
@@ -44,9 +51,13 @@ export type SourcePosition = "start" | "end" | { at: string; key: string };
 export interface FeedCursor {
   events: SourcePosition;
   overviews: SourcePosition;
+  posts: SourcePosition;
 }
 
-export const FIRST_PAGE: FeedCursor = { events: "start", overviews: "start" };
+export const FIRST_PAGE: FeedCursor = { events: "start", overviews: "start", posts: "start" };
+
+/** A profile's post history uses the same cursor with only posts in play. */
+export const FIRST_PROFILE_PAGE: FeedCursor = { events: "end", overviews: "end", posts: "start" };
 
 function encodeEventId(id: string): string {
   return Buffer.from(id, "utf8").toString("base64url");
@@ -69,7 +80,7 @@ function decodeEventId(encoded: string): string | null {
 }
 
 export function encodeCursor(cursor: FeedCursor): string | null {
-  if (cursor.events === "end" && cursor.overviews === "end") {
+  if (cursor.events === "end" && cursor.overviews === "end" && cursor.posts === "end") {
     return null;
   }
 
@@ -78,9 +89,9 @@ export function encodeCursor(cursor: FeedCursor): string | null {
       ? { at: cursor.events.at, key: encodeEventId(cursor.events.key) }
       : cursor.events;
 
-  return Buffer.from(JSON.stringify({ events, overviews: cursor.overviews })).toString(
-    "base64url"
-  );
+  return Buffer.from(
+    JSON.stringify({ events, overviews: cursor.overviews, posts: cursor.posts })
+  ).toString("base64url");
 }
 
 /** Null when the cursor is malformed or has been tampered with. */
@@ -101,13 +112,13 @@ export function decodeCursor(raw: string): FeedCursor | null {
     return null;
   }
 
-  const { events, overviews } = parsed.data;
+  const { events, overviews, posts } = parsed.data;
 
   if (typeof events !== "object") {
-    return { events, overviews };
+    return { events, overviews, posts };
   }
 
   const id = decodeEventId(events.key);
 
-  return id ? { events: { at: events.at, key: id }, overviews } : null;
+  return id ? { events: { at: events.at, key: id }, overviews, posts } : null;
 }

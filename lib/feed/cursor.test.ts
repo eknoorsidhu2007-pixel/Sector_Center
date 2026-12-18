@@ -1,13 +1,24 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { decodeCursor, encodeCursor, FIRST_PAGE, type FeedCursor } from "./cursor";
+import {
+  decodeCursor,
+  encodeCursor,
+  FIRST_PAGE,
+  FIRST_PROFILE_PAGE,
+  type FeedCursor,
+} from "./cursor";
 
 const AT = "2026-12-16T12:00:00+00:00";
 const COURT_ID = "courtlistener:1:24-cv-01234 (D. Del.), In re Acme Corp., No. 2";
+const POST_ID = "0f8c2d4e-5b6a-4c3d-9e8f-1a2b3c4d5e6f";
 
 function atEvent(id: string): FeedCursor {
-  return { events: { at: AT, key: id }, overviews: { at: AT, key: "0000320193" } };
+  return {
+    events: { at: AT, key: id },
+    overviews: { at: AT, key: "0000320193" },
+    posts: { at: "2026-12-16T12:00:00.123456+00:00", key: POST_ID },
+  };
 }
 
 function rawCursor(value: unknown): string {
@@ -55,36 +66,58 @@ describe("feed cursor", () => {
     assert.match(inner.events.key, /^[A-Za-z0-9_-]+$/);
   });
 
-  it("round-trips start and end positions, and ends when both sources are done", () => {
+  it("round-trips start and end positions, and ends when every source is done", () => {
     assert.deepEqual(decodeCursor(encodeCursor(FIRST_PAGE) ?? ""), FIRST_PAGE);
-    assert.deepEqual(decodeCursor(encodeCursor({ events: "end", overviews: "start" }) ?? ""), {
+    assert.deepEqual(decodeCursor(encodeCursor(FIRST_PROFILE_PAGE) ?? ""), FIRST_PROFILE_PAGE);
+    assert.deepEqual(
+      decodeCursor(encodeCursor({ events: "end", overviews: "start", posts: "end" }) ?? ""),
+      { events: "end", overviews: "start", posts: "end" }
+    );
+    assert.equal(encodeCursor({ events: "end", overviews: "end", posts: "end" }), null);
+  });
+
+  it("round-trips a post position on its own", () => {
+    const cursor: FeedCursor = {
       events: "end",
-      overviews: "start",
-    });
-    assert.equal(encodeCursor({ events: "end", overviews: "end" }), null);
+      overviews: "end",
+      posts: { at: AT, key: POST_ID },
+    };
+
+    assert.deepEqual(decodeCursor(encodeCursor(cursor) ?? ""), cursor);
   });
 
   it("rejects ids that could break out of the quoted filter value", () => {
     for (const id of ['contract:abc",id.gt.(', "contract:abc\\", "contract:line\nbreak"]) {
-      const cursor = rawCursor({ events: { at: AT, key: encodedId(id) }, overviews: "end" });
+      const cursor = rawCursor({
+        events: { at: AT, key: encodedId(id) },
+        overviews: "end",
+        posts: "end",
+      });
       assert.equal(decodeCursor(cursor), null, JSON.stringify(id));
     }
   });
 
   it("rejects malformed or tampered cursors", () => {
+    const event = (key: string, at = AT) => ({ events: { at, key }, overviews: "end", posts: "end" });
+    const post = (key: string) => ({ events: "end", overviews: "end", posts: { at: AT, key } });
+
     const bad = [
       "not base64!",
       "A".repeat(1025),
       rawCursor({ events: "start" }),
-      rawCursor({ events: "end", overviews: "end", extra: 1 }),
-      rawCursor({ events: { at: AT, key: COURT_ID }, overviews: "end" }),
-      rawCursor({ events: { at: AT, key: encodedId("Upper:case-source") }, overviews: "end" }),
-      rawCursor({ events: { at: AT, key: encodedId("no-colon") }, overviews: "end" }),
-      rawCursor({ events: { at: AT, key: encodedId(`x:${"a".repeat(255)}`) }, overviews: "end" }),
-      rawCursor({ events: { at: AT, key: `${encodedId("sec-8k:1")}=` }, overviews: "end" }),
-      rawCursor({ events: { at: AT, key: nonCanonical(encodedId("sec-8k:1")) }, overviews: "end" }),
-      rawCursor({ events: { at: "yesterday", key: encodedId("sec-8k:1") }, overviews: "end" }),
-      rawCursor({ events: "end", overviews: { at: AT, key: "123" } }),
+      rawCursor({ events: "end", overviews: "end" }),
+      rawCursor({ events: "end", overviews: "end", posts: "end", extra: 1 }),
+      rawCursor(event(COURT_ID)),
+      rawCursor(event(encodedId("Upper:case-source"))),
+      rawCursor(event(encodedId("no-colon"))),
+      rawCursor(event(encodedId(`x:${"a".repeat(255)}`))),
+      rawCursor(event(`${encodedId("sec-8k:1")}=`)),
+      rawCursor(event(nonCanonical(encodedId("sec-8k:1")))),
+      rawCursor(event(encodedId("sec-8k:1"), "yesterday")),
+      rawCursor({ events: "end", overviews: { at: AT, key: "123" }, posts: "end" }),
+      rawCursor(post(POST_ID.toUpperCase())),
+      rawCursor(post(`${POST_ID}",id.gt.(`)),
+      rawCursor(post("not-a-uuid")),
     ];
 
     for (const raw of bad) {
