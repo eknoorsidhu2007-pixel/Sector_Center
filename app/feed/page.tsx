@@ -3,8 +3,10 @@ import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 
 import FeedList from "@/components/feed/FeedList";
+import HandleSetup from "@/components/posts/HandleSetup";
 import { FIRST_PAGE, getFeedPage, getFeedScope, type FeedScope } from "@/lib/feed";
 import type { FeedPage } from "@/lib/feed/types";
+import { getPostingState, type PostingState } from "@/lib/profiles";
 
 export const metadata: Metadata = {
   title: "Feed | Sector Center",
@@ -21,6 +23,20 @@ async function loadFirstPage(): Promise<{ scope: FeedScope; page: FeedPage } | n
   }
 }
 
+/** Null for signed-out visitors, and when it cannot be read: the feed still loads. */
+async function loadPostingState(scope: FeedScope): Promise<PostingState | null> {
+  if (!scope.client || !scope.viewerId) {
+    return null;
+  }
+
+  try {
+    return await getPostingState(scope.client, scope.viewerId);
+  } catch (error) {
+    console.error("Posting state failed to load:", error);
+    return null;
+  }
+}
+
 function Intro({ scope }: { scope: FeedScope }) {
   const { mode, viewer } = scope;
 
@@ -29,7 +45,7 @@ function Intro({ scope }: { scope: FeedScope }) {
 
     return (
       <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-        SEC filings and AI overviews for the {viewer.followCount} {companies} you follow.
+        SEC filings, AI overviews and posts for the {viewer.followCount} {companies} you follow.
       </p>
     );
   }
@@ -37,7 +53,7 @@ function Intro({ scope }: { scope: FeedScope }) {
   return (
     <>
       <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-        Major SEC 8-K filings and AI overviews across US-listed companies.
+        Major SEC 8-K filings, AI overviews and community posts across US-listed companies.
       </p>
 
       {viewer.signedIn ? (
@@ -54,12 +70,30 @@ function Intro({ scope }: { scope: FeedScope }) {
             >
               Sign in
             </Link>{" "}
-            to follow companies and get your own feed.
+            to follow companies, post and get your own feed.
           </p>
         )
       )}
     </>
   );
+}
+
+function PostingNotice({ state }: { state: PostingState | null }) {
+  if (state?.kind === "needs-setup") {
+    return <HandleSetup handle={state.handle} needsBirthYear={state.needsBirthYear} />;
+  }
+
+  if (state?.kind === "refused" || state?.kind === "suspended") {
+    return (
+      <p className="border-b border-zinc-200 py-4 text-sm text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+        {state.kind === "refused"
+          ? "Posting isn't available for your account."
+          : "Your account can't post right now."}
+      </p>
+    );
+  }
+
+  return null;
 }
 
 export default async function FeedPage() {
@@ -77,6 +111,7 @@ export default async function FeedPage() {
   }
 
   const { scope, page } = loaded;
+  const posting = await loadPostingState(scope);
 
   return (
     <main className="mx-auto w-full max-w-2xl px-4 py-6">
@@ -85,14 +120,18 @@ export default async function FeedPage() {
       </h1>
       <Intro scope={scope} />
 
+      <PostingNotice state={posting} />
+
       <FeedList
         mode={scope.mode}
         initialItems={page.items}
         initialCursor={page.nextCursor}
+        signedIn={scope.viewer.signedIn}
+        composerHandle={posting?.kind === "ready" ? posting.handle : null}
         emptyMessage={
           scope.mode === "following"
-            ? "No filings yet for the companies you follow. New 8-Ks appear here as they are collected."
-            : "No filings have been collected yet."
+            ? "Nothing yet for the companies you follow. New 8-Ks and posts tagging them appear here."
+            : "No filings or posts yet."
         }
       />
     </main>

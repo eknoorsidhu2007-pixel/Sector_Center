@@ -2,16 +2,26 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { FeedItem, FeedMode, FeedResponse } from "@/lib/feed/types";
+import PostCard from "@/components/posts/PostCard";
+import PostComposer from "@/components/posts/PostComposer";
+import { postFeedItem, type FeedItem, type FeedMode, type FeedPage } from "@/lib/feed/types";
+import type { Post } from "@/lib/posts/types";
 
 import EventCard from "./EventCard";
 import OverviewCard from "./OverviewCard";
 
 interface FeedListProps {
-  mode: FeedMode;
+  /** When set, a page served for a different mode marks the list stale. */
+  mode?: FeedMode;
+  /** Where later pages come from; it must accept `?cursor=`. */
+  endpoint?: string;
   initialItems: FeedItem[];
   initialCursor: string | null;
   emptyMessage: string;
+  /** Shows report and block on other people's posts. */
+  signedIn: boolean;
+  /** The viewer's handle when they can post; shows the composer above the list. */
+  composerHandle?: string | null;
 }
 
 type Status = "idle" | "loading" | "error" | "stale";
@@ -25,9 +35,12 @@ const PRELOAD_MARGIN = "800px 0px";
  */
 export default function FeedList({
   mode,
+  endpoint = "/api/feed",
   initialItems,
   initialCursor,
   emptyMessage,
+  signedIn,
+  composerHandle,
 }: FeedListProps) {
   const [items, setItems] = useState(initialItems);
   const [cursor, setCursor] = useState(initialCursor);
@@ -44,7 +57,7 @@ export default function FeedList({
     setStatus("loading");
 
     try {
-      const response = await fetch(`/api/feed?cursor=${encodeURIComponent(cursor)}`, {
+      const response = await fetch(`${endpoint}?cursor=${encodeURIComponent(cursor)}`, {
         cache: "no-store",
       });
 
@@ -52,10 +65,10 @@ export default function FeedList({
         throw new Error(`Feed request failed with ${response.status}`);
       }
 
-      const page = (await response.json()) as FeedResponse;
+      const page = (await response.json()) as FeedPage & { mode?: FeedMode };
 
       // Signed in or out in another tab: this cursor belongs to the old feed.
-      if (page.mode !== mode) {
+      if (mode && page.mode !== mode) {
         setStatus("stale");
         return;
       }
@@ -72,7 +85,23 @@ export default function FeedList({
     } finally {
       loadingRef.current = false;
     }
-  }, [cursor, mode]);
+  }, [cursor, endpoint, mode]);
+
+  function addPost(post: Post) {
+    setItems((current) => [postFeedItem(post), ...current]);
+  }
+
+  function removePost(postId: string) {
+    setItems((current) =>
+      current.filter((item) => item.kind !== "post" || item.post.id !== postId)
+    );
+  }
+
+  function hideAuthor(handle: string) {
+    setItems((current) =>
+      current.filter((item) => item.kind !== "post" || item.post.author.handle !== handle)
+    );
+  }
 
   useEffect(() => {
     const sentinel = sentinelRef.current;
@@ -95,14 +124,22 @@ export default function FeedList({
     return () => observer.disconnect();
   }, [cursor, loadMore, status]);
 
+  const composer = composerHandle ? (
+    <PostComposer handle={composerHandle} onPosted={addPost} />
+  ) : null;
+
   if (items.length === 0 && !cursor) {
     return (
-      <p className="py-10 text-center text-sm text-zinc-500 dark:text-zinc-400">{emptyMessage}</p>
+      <>
+        {composer}
+        <p className="py-10 text-center text-sm text-zinc-500 dark:text-zinc-400">{emptyMessage}</p>
+      </>
     );
   }
 
   return (
     <>
+      {composer}
       <div role="feed" aria-busy={status === "loading"}>
         {items.map((item, index) => {
           const titleId = `feed-item-${index}`;
@@ -115,10 +152,16 @@ export default function FeedList({
               aria-setsize={cursor ? -1 : items.length}
               className="border-b border-zinc-200 py-4 dark:border-zinc-800"
             >
-              {item.kind === "event" ? (
-                <EventCard event={item.event} titleId={titleId} />
-              ) : (
-                <OverviewCard item={item} titleId={titleId} />
+              {item.kind === "event" && <EventCard event={item.event} titleId={titleId} />}
+              {item.kind === "overview" && <OverviewCard item={item} titleId={titleId} />}
+              {item.kind === "post" && (
+                <PostCard
+                  post={item.post}
+                  titleId={titleId}
+                  signedIn={signedIn}
+                  onDeleted={removePost}
+                  onBlocked={hideAuthor}
+                />
               )}
             </article>
           );
