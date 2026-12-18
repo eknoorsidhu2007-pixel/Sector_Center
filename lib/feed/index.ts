@@ -1,21 +1,25 @@
 /**
- * The home feed: SEC 8-K events and AI overviews, newest first.
+ * The home feed: SEC 8-K events, AI overviews and user posts, newest first.
  *
  * Server-only. Reads the research tables with the service-role client, and
- * the user's follows through their own session (row-level security).
+ * the user's follows and posts through their own session (row-level security).
  */
+
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 import type { EventImportance } from "../events/eight-k-items";
 import { listEventFeedPage, listEventsByIds } from "../events/store";
 import { listFollows } from "../follows";
 import { listOverviewFeedPage } from "../overview/store";
 import type { CompanyOverviewContent, OverviewSource } from "../overview/types";
+import { listPostPage } from "../posts";
 import { ciksForSymbols } from "../research/symbol-cik";
 import { createUserClient, getSignedInUser } from "../supabase/server";
 import { encodeCursor, type FeedCursor, type SourcePosition } from "./cursor";
-import type { FeedItem, FeedMode, FeedPage } from "./types";
+import { advance, countBySource, mergeNewest } from "./merge";
+import { postFeedItem, type FeedItem, type FeedMode, type FeedPage } from "./types";
 
-export { decodeCursor, FIRST_PAGE, type FeedCursor } from "./cursor";
+export { decodeCursor, FIRST_PAGE, FIRST_PROFILE_PAGE, type FeedCursor } from "./cursor";
 
 const PAGE_SIZE = 20;
 const MAX_SOURCES_PER_OVERVIEW = 8;
@@ -40,13 +44,25 @@ export interface FeedScope {
   mode: FeedMode;
   /** CIKs of followed companies; null for the general feed. */
   ciks: string[] | null;
+  /** Followed tickers, matched against post cashtags; null for the general feed. */
+  tickers: string[] | null;
   viewer: FeedViewer;
+  viewerId: string | null;
+  /** The viewer's session client, for posts. Null when auth is not configured. */
+  client: SupabaseClient | null;
 }
 
 /** Decides whose feed to show. Signed-in users who follow nothing get the general feed. */
 export async function getFeedScope(): Promise<FeedScope> {
   const supabase = await createUserClient();
-  const general = (viewer: FeedViewer): FeedScope => ({ mode: "general", ciks: null, viewer });
+  const general = (viewer: FeedViewer, viewerId: string | null = null): FeedScope => ({
+    mode: "general",
+    ciks: null,
+    tickers: null,
+    viewer,
+    viewerId,
+    client: supabase,
+  });
 
   if (!supabase) {
     return general({ signInAvailable: false, signedIn: false, followCount: 0 });
@@ -62,12 +78,20 @@ export async function getFeedScope(): Promise<FeedScope> {
   const viewer = { signInAvailable: true, signedIn: true, followCount: follows.length };
 
   if (follows.length === 0) {
-    return general(viewer);
+    return general(viewer, user.id);
   }
 
-  const ciks = await ciksForSymbols(follows.map((follow) => follow.ticker));
+  const tickers = follows.map((follow) => follow.ticker);
+  const ciks = await ciksForSymbols(tickers);
 
-  return { mode: "following", ciks: [...new Set(ciks.values())], viewer };
+  return {
+    mode: "following",
+    ciks: [...new Set(ciks.values())],
+    tickers,
+    viewer,
+    viewerId: user.id,
+    client: supabase,
+  };
 }
 
 function citedEventIds(overview: CompanyOverviewContent): string[] {
@@ -80,39 +104,23 @@ function before(position: SourcePosition): { at: string; key: string } | null {
   return typeof position === "object" ? position : null;
 }
 
-/**
- * Where a source stands after a page that showed the first `shown` of its
- * `fetched` rows. A short fetch that was fully shown means the source is done.
- */
-function advance(
-  position: SourcePosition,
-  fetched: readonly { at: string; key: string }[],
-  shown: number
-): SourcePosition {
-  if (position === "end" || (shown === fetched.length && fetched.length < PAGE_SIZE)) {
-    return "end";
-  }
-
-  if (shown === 0) {
-    return position;
-  }
-
-  const last = fetched[shown - 1];
-
-  return { at: last.at, key: last.key };
-}
-
 export async function getFeedPage(scope: FeedScope, cursor: FeedCursor): Promise<FeedPage> {
-  if (scope.ciks?.length === 0) {
-    return { items: [], nextCursor: null };
-  }
+  const { client } = scope;
+  // Followed symbols with no SEC filer (ETFs) have no filings, but can have posts.
+  const noFilings = scope.ciks?.length === 0;
+  const position: FeedCursor = {
+    events: noFilings ? "end" : cursor.events,
+    overviews: noFilings ? "end" : cursor.overviews,
+    posts: client ? cursor.posts : "end",
+  };
 
   const ciks = scope.ciks ?? undefined;
-  const eventsBefore = before(cursor.events);
-  const overviewsBefore = before(cursor.overviews);
+  const eventsBefore = before(position.events);
+  const overviewsBefore = before(position.overviews);
+  const postsBefore = before(position.posts);
 
-  const [events, overviews] = await Promise.all([
-    cursor.events === "end"
+  const [events, overviews, posts] = await Promise.all([
+    position.events === "end"
       ? []
       : listEventFeedPage({
           ciks,
@@ -120,25 +128,34 @@ export async function getFeedPage(scope: FeedScope, cursor: FeedCursor): Promise
           before: eventsBefore && { occurredAt: eventsBefore.at, id: eventsBefore.key },
           limit: PAGE_SIZE,
         }),
-    cursor.overviews === "end"
+    position.overviews === "end"
       ? []
       : listOverviewFeedPage({
           ciks,
           before: overviewsBefore && { generatedAt: overviewsBefore.at, cik: overviewsBefore.key },
           limit: PAGE_SIZE,
         }),
+    position.posts === "end" || !client
+      ? []
+      : listPostPage(client, {
+          viewerId: scope.viewerId,
+          tickers: scope.tickers ?? undefined,
+          before: postsBefore && { createdAt: postsBefore.at, id: postsBefore.key },
+          limit: PAGE_SIZE,
+        }).catch((error: unknown) => {
+          // Filings are the core of the feed; keep serving them without posts.
+          console.error("Feed posts failed to load:", error);
+          return [];
+        }),
   ]);
 
-  const eventKeys = events.map((event) => ({ at: event.occurredAt, key: event.id }));
-  const overviewKeys = overviews.map((row) => ({ at: row.generated_at, key: row.cik }));
-
-  // Array sort is stable, so each source keeps its database order on ties.
-  const merged = [
-    ...events.map((event, index) => ({ source: "events" as const, index, at: event.occurredAt })),
-    ...overviews.map((row, index) => ({ source: "overviews" as const, index, at: row.generated_at })),
-  ]
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-    .slice(0, PAGE_SIZE);
+  const fetched = {
+    events: events.map((event) => ({ at: event.occurredAt, key: event.id })),
+    overviews: overviews.map((row) => ({ at: row.generated_at, key: row.cik })),
+    posts: posts.map((post) => ({ at: post.createdAt, key: post.id })),
+  };
+  const merged = mergeNewest(fetched, PAGE_SIZE);
+  const shown = countBySource(merged);
 
   const shownOverviews = merged
     .filter((entry) => entry.source === "overviews")
@@ -151,6 +168,10 @@ export async function getFeedPage(scope: FeedScope, cursor: FeedCursor): Promise
     if (entry.source === "events") {
       const event = events[entry.index];
       return { kind: "event", key: `event:${event.id}`, at: event.occurredAt, event };
+    }
+
+    if (entry.source === "posts") {
+      return postFeedItem(posts[entry.index]);
     }
 
     const row = overviews[entry.index];
@@ -176,13 +197,46 @@ export async function getFeedPage(scope: FeedScope, cursor: FeedCursor): Promise
     };
   });
 
-  const shownEvents = merged.length - shownOverviews.length;
-
   return {
     items,
     nextCursor: encodeCursor({
-      events: advance(cursor.events, eventKeys, shownEvents),
-      overviews: advance(cursor.overviews, overviewKeys, shownOverviews.length),
+      events: advance(position.events, fetched.events, shown.events, PAGE_SIZE),
+      overviews: advance(position.overviews, fetched.overviews, shown.overviews, PAGE_SIZE),
+      posts: advance(position.posts, fetched.posts, shown.posts, PAGE_SIZE),
+    }),
+  };
+}
+
+/**
+ * One page of a profile's post history. Row-level security decides what the
+ * viewer sees: every post when it is their own profile, otherwise only
+ * visible posts from a public, unblocked author.
+ */
+export async function getProfilePostsPage(
+  client: SupabaseClient,
+  viewerId: string | null,
+  authorId: string,
+  cursor: FeedCursor
+): Promise<FeedPage> {
+  const postsBefore = before(cursor.posts);
+  const posts =
+    cursor.posts === "end"
+      ? []
+      : await listPostPage(client, {
+          viewerId,
+          authorId,
+          before: postsBefore && { createdAt: postsBefore.at, id: postsBefore.key },
+          limit: PAGE_SIZE,
+        });
+
+  const fetched = posts.map((post) => ({ at: post.createdAt, key: post.id }));
+
+  return {
+    items: posts.map(postFeedItem),
+    nextCursor: encodeCursor({
+      events: "end",
+      overviews: "end",
+      posts: advance(cursor.posts, fetched, posts.length, PAGE_SIZE),
     }),
   };
 }

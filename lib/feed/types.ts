@@ -1,10 +1,11 @@
 import type { CompanyEvent } from "../events/types";
 import type { CompanyOverviewContent, OverviewSource } from "../overview/types";
+import type { Post } from "../posts/types";
 
 /**
- * "following": events and overviews for the companies the user follows.
- * "general": the latest high-importance events and all overviews, for
- * signed-out visitors and users who follow nothing yet.
+ * "following": events, overviews and posts tagging the companies the user
+ * follows. "general": the latest high-importance events, all overviews and
+ * all public posts, for signed-out visitors and users who follow nothing yet.
  */
 export type FeedMode = "following" | "general";
 
@@ -26,7 +27,18 @@ export interface FeedOverviewItem {
   sources: OverviewSource[];
 }
 
-export type FeedItem = FeedEventItem | FeedOverviewItem;
+export interface FeedPostItem {
+  kind: "post";
+  key: string;
+  at: string;
+  post: Post;
+}
+
+export type FeedItem = FeedEventItem | FeedOverviewItem | FeedPostItem;
+
+export function postFeedItem(post: Post): FeedPostItem {
+  return { kind: "post", key: `post:${post.id}`, at: post.createdAt, post };
+}
 
 export interface FeedPage {
   items: FeedItem[];

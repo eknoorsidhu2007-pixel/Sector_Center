@@ -533,6 +533,26 @@ It has been deleted again. `app/api/news/` must contain `route.ts` only. Prefer
 `git add <specific files>` over `git add .` so a stray file like this is not
 re-committed.
 
+### User Posts And Moderation
+
+Migration `20261217120000_user_posts.sql`. The rules live in the database, not
+the API, because the anon key lets a signed-in user query Supabase directly:
+
+* Row-level security: public posts are readable by anyone; users create, edit
+  and delete only their own. Private profiles and blocks (both directions)
+  hide posts via `private.post_author_visible`.
+* Column grants: users write only `posts.body`. Cashtags (`tickers`), status
+  and timestamps come from triggers. Handles are set only through
+  `public.set_handle`, which runs the age gate (under 13 refused for good,
+  under 18 private by default; birth year counted conservatively).
+* Triggers: 10 posts per author per hour (logged in `post_submissions`, so
+  deleting does not reset it) and auto-hide at three open reports.
+* Admin review (`/admin/reports`) uses the service-role key, gated by
+  `SECTOR_ADMIN_USER_IDS`.
+
+`supabase/tests/user-posts.test.ts` runs every migration in PGlite and checks
+these rules as real roles. Run it (`npm test`) after changing any migration.
+
 ### `AGENTS.md` Is Partly Auto-Generated
 
 Running `next dev` appends a `<!-- BEGIN:nextjs-agent-rules -->
