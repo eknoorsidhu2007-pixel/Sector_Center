@@ -8,7 +8,8 @@
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 
-import { getAnthropic, triageModel } from "../ai/client";
+import { aiEnabled, aiProvider, getAnthropic, getGemini, triageModel } from "../ai/client";
+import { generateGeminiJson } from "../ai/gemini";
 import type { FilingText } from "./filing-text";
 import type { EventAnalysis, StoredCompanyEventRow } from "./types";
 
@@ -73,25 +74,16 @@ export async function triageEvent(
   event: StoredCompanyEventRow,
   text: FilingText
 ): Promise<TriageOutcome | null> {
-  const client = getAnthropic();
-
-  if (!client) {
+  if (!aiEnabled()) {
     return null;
   }
 
   const model = triageModel();
-  const response = await client.messages.parse({
-    model,
-    max_tokens: 2_000,
-    system: SYSTEM_PROMPT,
-    messages: [{ role: "user", content: userPrompt(event, text) }],
-    output_config: {
-      effort: "low",
-      format: zodOutputFormat(AnalysisSchema),
-    },
-  });
+  const prompt = userPrompt(event, text);
+  const parsed =
+    aiProvider() === "gemini" ? await triageWithGemini(model, prompt) : await triageWithAnthropic(model, prompt);
 
-  if (response.stop_reason === "refusal" || !response.parsed_output) {
+  if (!parsed) {
     return {
       kind: "declined",
       model,
@@ -103,8 +95,6 @@ export async function triageEvent(
       },
     };
   }
-
-  const parsed = response.parsed_output;
 
   return {
     kind: "analyzed",
@@ -119,4 +109,51 @@ export async function triageEvent(
       counterparties: parsed.counterparties.map((name) => name.trim()).filter(Boolean),
     },
   };
+}
+
+type ParsedAnalysis = z.infer<typeof AnalysisSchema>;
+
+/** Null on a refusal or unparsed output. */
+async function triageWithAnthropic(model: string, prompt: string): Promise<ParsedAnalysis | null> {
+  const client = getAnthropic();
+
+  if (!client) {
+    return null;
+  }
+
+  const response = await client.messages.parse({
+    model,
+    max_tokens: 2_000,
+    system: SYSTEM_PROMPT,
+    messages: [{ role: "user", content: prompt }],
+    output_config: {
+      effort: "low",
+      format: zodOutputFormat(AnalysisSchema),
+    },
+  });
+
+  if (response.stop_reason === "refusal" || !response.parsed_output) {
+    return null;
+  }
+
+  return response.parsed_output;
+}
+
+/** Null on a safety block, cut-off answer or output that fails the schema. */
+async function triageWithGemini(model: string, prompt: string): Promise<ParsedAnalysis | null> {
+  const client = getGemini();
+
+  if (!client) {
+    return null;
+  }
+
+  const outcome = await generateGeminiJson(client, {
+    model,
+    system: SYSTEM_PROMPT,
+    prompt,
+    schema: AnalysisSchema,
+    maxOutputTokens: 8_000,
+  });
+
+  return outcome.kind === "ok" ? outcome.data : null;
 }

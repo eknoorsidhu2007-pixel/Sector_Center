@@ -8,11 +8,13 @@
  * Needs SEC_USER_AGENT, NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY
  * in .env.local, and both supabase/migrations/2026121612* and *13* applied.
  *
- * With ANTHROPIC_API_KEY also set, each pass then has the AI read the new
+ * With an AI key also set (ANTHROPIC_API_KEY, or GEMINI_API_KEY with
+ * SECTOR_AI_PROVIDER=gemini), each pass then has the AI read the new
  * filings and rebuild the overview of every company that had one. Without it,
  * the free event feed runs on its own.
  */
 
+import { aiKeyEnvName, aiProvider } from "../lib/ai/client";
 import { aiEnabled, analyzePendingEvents, refreshOverview } from "../lib/events/analyze";
 import { pollEightKFilings } from "../lib/events/ingest";
 
@@ -77,8 +79,10 @@ async function main(): Promise<void> {
     "Set the server-only service-role key. Never expose it to the browser."
   );
 
-  if (!aiEnabled()) {
-    console.log("ANTHROPIC_API_KEY is not set: collecting events only, no AI summaries.");
+  if (aiEnabled()) {
+    console.log(`AI provider: ${aiProvider()}.`);
+  } else {
+    console.log(`${aiKeyEnvName()} is not set: collecting events only, no AI summaries.`);
   }
 
   if (!process.argv.includes("--watch")) {
